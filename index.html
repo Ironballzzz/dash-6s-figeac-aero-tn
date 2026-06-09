@@ -112,9 +112,11 @@ const ZONES=[
 let zoneData={};        
 let zoneHistory={};     
 let zoneAuditedYear={}; 
+let zoneOperator={};
 let annualCycles=0;
 let pendingRound=new Set(ZONES.map(z=>z.id));
 let skippedSet=new Set();
+let auditOperator="";
 
 const urlParams = new URLSearchParams(window.location.search);
 const zoneParam = urlParams.get('zone'); 
@@ -137,6 +139,7 @@ ZONES.forEach(z=>{
   zoneData[z.id]=null;
   zoneHistory[z.id]=[];
   zoneAuditedYear[z.id]=null;
+  zoneOperator[z.id]="";
 });
 
 db.ref('6s_dashboard_central').on('value', (snapshot) => {
@@ -146,11 +149,13 @@ db.ref('6s_dashboard_central').on('value', (snapshot) => {
     zoneHistory = store.zoneHistory || {};
     annualCycles = store.annualCycles || 0;
     zoneAuditedYear = store.zoneAuditedYear || {};
+    zoneOperator = store.zoneOperator || {};
     
     ZONES.forEach(z => {
       if (!zoneData[z.id]) zoneData[z.id] = null;
       if (!zoneHistory[z.id]) zoneHistory[z.id] = [];
       if (!zoneAuditedYear[z.id]) zoneAuditedYear[z.id] = null;
+      if (!zoneOperator[z.id]) zoneOperator[z.id] = "";
     });
     
     if (store.pendingRoundList) {
@@ -268,6 +273,7 @@ function renderDash(){
         <div>
           <div class="zone-name">${pendingDot}${z.name}${isSkipped?` <span style="font-size:10px;color:#9ca3af;font-weight:400">(passé)</span>`:""}</div>
           <div class="zone-sub">${z.team} · ${z.atelier}</div>
+          ${zoneOperator[z.id]?`<div style="font-size:11px;color:#6b7280;margin-top:3px">👤 ${zoneOperator[z.id]}</div>`:""}
         </div>
         <div class="grade-badge" style="color:${g.color};background:${g.bg}">${g.label}</div>
       </div>
@@ -360,7 +366,7 @@ function renderDash(){
       const maxLen=Math.max(1,...ZONES.map(z=>zoneHistory[z.id].length));
       const datasets=ZONES.map(z=>{
         const hist=zoneHistory[z.id];if(!hist.length) return null;
-        return {label:z.id,data:hist.map(h=>h.pct),dates:hist.map(h=>h.date),skipped:hist.map(h=>!!h.skipped),borderWidth:2,tension:.2,spanGaps:false};
+        return {label:z.id,data:hist.map(h=>h.pct),dates:hist.map(h=>h.date),skipped:hist.map(h=>!!h.skipped),operators:hist.map(h=>h.operator||""),borderWidth:2,tension:.2,spanGaps:false};
       }).filter(Boolean);
       globalLineChart=new Chart(lineCtx,{
         type:"line",data:{labels:Array.from({length:maxLen},(_,i)=>"Audit "+(i+1)),datasets:datasets},
@@ -372,12 +378,14 @@ function renderDash(){
               if(isSkipped) return `${ctx.dataset.label} : — (passé)`;
               const score=ctx.parsed.y;
               const date=ctx.dataset.dates&&ctx.dataset.dates[idx];
+              const operator=ctx.dataset.operators&&ctx.dataset.operators[idx];
               let line=`${ctx.dataset.label} : ${score}%`;
+              if(operator) line+=`  ·  👤 ${operator}`;
               if(date){
                 const d=new Date(date);
                 const dateStr=d.toLocaleDateString("fr-FR",{day:"2-digit",month:"2-digit",year:"numeric"});
                 const timeStr=d.toLocaleTimeString("fr-FR",{hour:"2-digit",minute:"2-digit",second:"2-digit"});
-                line+=` — ${dateStr} ${timeStr}`;
+                line+=`  ·  ${dateStr} ${timeStr}`;
               }
               return line;
             }
@@ -400,6 +408,7 @@ function renderAudit(){
         <div style="font-size:48px;color:#22d3a0;margin-bottom:12px">✓</div>
         <div style="font-size:18px;font-weight:700">Audit Enregistré avec Succès</div>
         <div style="color:#6b7280;margin-top:6px">${zone.name} — Score : ${livePct}% (Classe ${g.label})</div>
+        ${auditOperator?`<div style="color:#9ca3af;font-size:12px;margin-top:6px">👤 ${auditOperator}</div>`:""}
         <div style="color:#9ca3af;font-size:12px;margin-top:14px">Mise à jour en temps réel...</div>
       </div>
     </div>`;
@@ -431,6 +440,16 @@ function renderAudit(){
       <button class="back-btn" onclick="goBack()">← Annuler</button>
       <div style="text-align:center"><b>Saisie Audit : ${zone.name}</b></div>
       <div class="live-pill" style="color:${g.color};border-color:${g.color}">${livePct}%</div>
+    </div>
+    <div class="s-card">
+      <div class="s-card-top">
+        <span style="font-size:20px">👤</span>
+        <div style="flex:1"><div class="s-label">Opérateur</div><div class="s-desc">Nom de l'opérateur présent</div></div>
+      </div>
+      <input type="text" id="operatorInput" value="${auditOperator}"
+        oninput="setOperator(this.value)"
+        placeholder="Entrer le nom de l'opérateur..."
+        style="width:100%;padding:10px 12px;border:1px solid #e5e7eb;border-radius:10px;font-size:14px;outline:none;font-family:inherit;margin-top:4px">
     </div>
     ${cardsHtml}
     <button class="submit-btn" onclick="submitAudit()" style="background:${g.color}">Enregistrer l'Audit (${livePct}%)</button>
@@ -483,6 +502,37 @@ function renderDetail(){
       </div>
     </div>
     <div class="card" style="margin-top:16px">
+      <div class="chart-title">Historique des audits</div>
+      ${(()=>{
+        const hist=zoneHistory[activeId]||[];
+        if(!hist.length) return `<div style="color:#9ca3af;font-size:12px;padding:8px 0">Aucun audit enregistré</div>`;
+        return `<div style="overflow-x:auto">
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead>
+              <tr style="background:#f9fafb;border-bottom:1px solid #e5e7eb">
+                <th style="padding:8px 12px;text-align:left;color:#6b7280;font-weight:600">Cycle</th>
+                <th style="padding:8px 12px;text-align:left;color:#6b7280;font-weight:600">👤 Opérateur</th>
+                <th style="padding:8px 12px;text-align:left;color:#6b7280;font-weight:600">Score</th>
+                <th style="padding:8px 12px;text-align:left;color:#6b7280;font-weight:600">Date</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${hist.slice().reverse().map((h,i)=>{
+                const idx=hist.length-i;
+                const col=h.pct===null?"#9ca3af":h.pct>85?"#22d3a0":h.pct>=70?"#f59e0b":"#ef4444";
+                return `<tr style="border-bottom:1px solid #f3f4f6">
+                  <td style="padding:8px 12px;color:#6b7280">Audit ${idx}</td>
+                  <td style="padding:8px 12px;font-weight:600">${h.operator||'<span style="color:#9ca3af">—</span>'}</td>
+                  <td style="padding:8px 12px;color:${col};font-weight:700">${h.pct===null?"Passé":h.pct+"%"}</td>
+                  <td style="padding:8px 12px;color:#9ca3af">${fmtDate(h.date)}</td>
+                </tr>`;
+              }).join("")}
+            </tbody>
+          </table>
+        </div>`;
+      })()}
+    </div>
+    <div class="card" style="margin-top:16px">
       <div class="chart-title">Actions requises</div>
       <div>${actionsHtml}</div>
     </div>
@@ -516,6 +566,7 @@ function openAudit(id){
   const existing = zoneData[id];
   auditScores = existing ? {...existing} : {};
   S6.forEach(s => { if(auditScores[s.key] === undefined) auditScores[s.key] = 0; });
+  auditOperator = zoneOperator[id] || "";
   auditDone = false;
   view = "audit";
   renderAudit();
@@ -533,6 +584,10 @@ function goBack(){
   renderDash();
 }
 
+function setOperator(val){
+  auditOperator = val;
+}
+
 function setScore(key,val){
   auditScores[key] = val;
   renderAudit();
@@ -541,8 +596,9 @@ function setScore(key,val){
 function submitAudit(){
   const pct = calcPct(auditScores);
   zoneData[activeId] = {...auditScores};
-  zoneHistory[activeId].push({pct, date:Date.now(), year:CURRENT_YEAR});
+  zoneHistory[activeId].push({pct, date:Date.now(), year:CURRENT_YEAR, operator:auditOperator});
   zoneAuditedYear[activeId] = CURRENT_YEAR;
+  zoneOperator[activeId] = auditOperator;
   pendingRound.delete(activeId);
 
   if(pendingRound.size === 0){
@@ -556,6 +612,7 @@ function submitAudit(){
     zoneHistory: zoneHistory,
     annualCycles: annualCycles,
     zoneAuditedYear: zoneAuditedYear,
+    zoneOperator: zoneOperator,
     pendingRoundList: Array.from(pendingRound),
     skippedList: Array.from(skippedSet)
   }).then(() => {
