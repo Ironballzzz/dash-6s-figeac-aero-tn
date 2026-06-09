@@ -360,15 +360,18 @@ function renderDash(){
       const maxLen=Math.max(1,...ZONES.map(z=>zoneHistory[z.id].length));
       const datasets=ZONES.map(z=>{
         const hist=zoneHistory[z.id];if(!hist.length) return null;
-        return {label:z.id,data:hist.map(h=>h.pct),dates:hist.map(h=>h.date),borderWidth:2,tension:.2};
+        return {label:z.id,data:hist.map(h=>h.pct),dates:hist.map(h=>h.date),skipped:hist.map(h=>!!h.skipped),borderWidth:2,tension:.2,spanGaps:false};
       }).filter(Boolean);
       globalLineChart=new Chart(lineCtx,{
         type:"line",data:{labels:Array.from({length:maxLen},(_,i)=>"Audit "+(i+1)),datasets:datasets},
         options:{responsive:true,maintainAspectRatio:false,
           plugins:{tooltip:{callbacks:{
             label:function(ctx){
+              const idx=ctx.dataIndex;
+              const isSkipped=ctx.dataset.skipped&&ctx.dataset.skipped[idx];
+              if(isSkipped) return `${ctx.dataset.label} : — (passé)`;
               const score=ctx.parsed.y;
-              const date=ctx.dataset.dates&&ctx.dataset.dates[ctx.dataIndex];
+              const date=ctx.dataset.dates&&ctx.dataset.dates[idx];
               let line=`${ctx.dataset.label} : ${score}%`;
               if(date){
                 const d=new Date(date);
@@ -572,6 +575,8 @@ function submitAudit(){
 function skipZone(id){
   skippedSet.add(id);
   pendingRound.delete(id);
+  // Enregistre null dans l'historique pour garder l'alignement des cycles sur le graphique
+  zoneHistory[id].push({pct:null, skipped:true, date:Date.now(), year:CURRENT_YEAR});
 
   if(pendingRound.size === 0){
     annualCycles++;
